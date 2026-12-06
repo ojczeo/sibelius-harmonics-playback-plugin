@@ -1,0 +1,585 @@
+{
+Initialize "() {
+// Copyright Andrzej Ojczenasz 2026
+// GNU General Public License v3.0
+// https://github.com/ojczeo/sibelius-harmonics-playback-plugin
+// Advanced Harmonics v3.2.0
+AddToPluginsMenu(MenuCaption, 'Run');
+}"
+PluginVersion "3.2.0"
+MenuCaption "Advanced Harmonics"
+ApplyNext "False"
+ManualPending "False"
+Modes
+{
+    "Natural: standard harmonic series"
+    "Artificial: touch a perfect fourth"
+    "Artificial: touch a perfect fifth"
+    "Artificial: touch a major sixth"
+    "Artificial: touch an octave"
+}
+Actions
+{
+    "Notate and play the harmonic"
+    "Notation only (keep playback settings)"
+    "Notation only (mute written notes)"
+}
+ChosenMode "Natural: standard harmonic series"
+ChosenAction "Notate and play the harmonic"
+Settings "Dialog"
+{
+    Title "Advanced Harmonics 3.2.0"
+    X "80"
+    Y "64"
+    Width "332"
+    Height "243"
+    Controls
+    {
+Text
+{
+    ID "lblMode"
+    X "8"
+    Y "7"
+    Width "315"
+    Height "14"
+    Title "Harmonic type"
+}
+ListBox
+{
+    ID "modeList"
+    X "8"
+    Y "22"
+    Width "315"
+    Height "79"
+    ListVar "Modes"
+    Value "ChosenMode"
+    AllowMultipleSelections "0"
+}
+Text
+{
+    ID "lblAction"
+    X "8"
+    Y "107"
+    Width "315"
+    Height "13"
+    Title "Action for artificial harmonics"
+}
+ListBox
+{
+    ID "actionList"
+    X "8"
+    Y "122"
+    Width "315"
+    Height "44"
+    ListVar "Actions"
+    Value "ChosenAction"
+    AllowMultipleSelections "0"
+}
+Text
+{
+    ID "lblString"
+    X "8"
+    Y "172"
+    Width "315"
+    Height "24"
+    Title "Attach Technique text to each diamond. Use a string name or number, with or without sul (e.g. E, sul E, I, sul I)."
+}
+CheckBox
+{
+    ID "scopeOption"
+    X "8"
+    Y "198"
+    Width "315"
+    Height "14"
+    Title "Use these settings on my next selection"
+    Value "ApplyNext"
+}
+Button
+{
+    ID "cancelWork"
+    X "191"
+    Y "219"
+    Width "60"
+    Height "15"
+    Title "Cancel"
+    EndDialog "0"
+    DefaultButton "0"
+}
+Button
+{
+    ID "applyWork"
+    X "261"
+    Y "219"
+    Width "62"
+    Height "15"
+    Title "Apply"
+    EndDialog "1"
+    DefaultButton "1"
+}
+    }
+}
+Run "() {
+if (Sibelius.ScoreCount < 1) { Sibelius.MessageBox('Open a score first.'); return; }
+piece = Sibelius.ActiveScore;
+scope = piece.Selection;
+work = CreateSparseArray();
+hasSelection = scope.IsPassage;
+for each member in scope { hasSelection = True; }
+autoRun = hasSelection;
+mode = 0;
+action = 0;
+if (hasSelection)
+{
+    if (ManualPending)
+    {
+        autoRun = False;
+        ManualPending = False;
+        mode = ChoiceIndex(Modes, ChosenMode);
+        action = ChoiceIndex(Actions, ChosenAction);
+        if ((mode < 0) or (action < 0)) { return; }
+    }
+    for each NoteRest event in scope { work.Push(event); }
+}
+else
+{
+if (Sibelius.ShowDialog(Settings, Self) = False) { return; }
+mode = ChoiceIndex(Modes, ChosenMode);
+action = ChoiceIndex(Actions, ChosenAction);
+if ((mode < 0) or (action < 0)) { return; }
+    if (ApplyNext) { ManualPending = True; return; }
+    ManualPending = False;
+    if (Sibelius.YesNoMessageBox('Nothing is selected. Process the entire score?') = False) { return; }
+    for staffIndex = 1 to (piece.StaffCount + 1)
+    {
+        staff = piece.NthStaff(staffIndex);
+        for each NoteRest event in staff { work.Push(event); }
+    }
+}
+totals = CreateSparseArray(0,0,0,0,0);
+for each event in work
+{
+    if (autoRun) { status = AutoPlayback(event); }
+    else { status = ApplyEvent(event, mode, action); }
+    if (status >= 0) { totals[status] = totals[status] + 1; }
+}
+if (autoRun and (totals[0] > 0) and ((totals[1] + totals[2] + totals[3] + totals[4]) = 0)) { return; }
+Sibelius.MessageBox('Processed: ' & totals[0] & '. Missing or conflicting string labels: ' & totals[1] & '. Unsupported string, pitch or tuning: ' & totals[2] & '. Playback voice conflict or muted source: ' & totals[3] & '. Grace notes or tuplets skipped: ' & totals[4] & '.');
+}"
+ChoiceIndex "(items, choice) {
+for i = 0 to items.NumChildren
+{
+    if (items[i] = choice) { return i; }
+}
+return -1;
+}"
+ReadString "(event, pitches) {
+names = CreateSparseArray('I','II','III','IV','V');
+letters = CreateSparseArray('C','','D','','E','F','','G','','A','','B');
+result = 0;
+measure = event.ParentBar;
+for each Text marking in measure
+{
+    if ((marking.StyleId = 'text.staff.technique') and (marking.Position = event.Position) and marking.GetIsInVoice(event.VoiceNumber))
+    {
+        label = marking.Text;
+        candidate = 0;
+        for k = 0 to names.Length
+        {
+            if ((label = names[k]) or (label = ('sul ' & names[k]))) { candidate = k + 1; }
+        }
+        for pc = 0 to letters.Length
+        {
+            if ((letters[pc] != '') and ((label = letters[pc]) or (label = ('sul ' & letters[pc]))))
+            {
+                candidate = -1;
+                for k = 0 to pitches.Length
+                {
+                    key = pitches[k];
+                    while (key >= 12) { key = key - 12; }
+                    if (key = pc) { candidate = k + 1; }
+                }
+            }
+        }
+        if ((candidate < 0) or (candidate > pitches.Length)) { return -1; }
+        if (candidate > 0)
+        {
+            if ((result > 0) and (result != candidate)) { return 0; }
+            result = candidate;
+        }
+    }
+}
+return result;
+}"
+Tuning "(instrumentId) {
+if (('instrument.strings.violin' = instrumentId) or (Substring(instrumentId, 0, 26) = 'instrument.strings.violin.')) { return CreateSparseArray(76,69,62,55); }
+if (('instrument.strings.viola' = instrumentId) or (Substring(instrumentId, 0, 25) = 'instrument.strings.viola.')) { return CreateSparseArray(69,62,55,48); }
+if (('instrument.strings.violoncello' = instrumentId) or (Substring(instrumentId, 0, 31) = 'instrument.strings.violoncello.')) { return CreateSparseArray(57,50,43,36); }
+if (('instrument.strings.contrabass' = instrumentId) or (Substring(instrumentId, 0, 30) = 'instrument.strings.contrabass.')) { return CreateSparseArray(43,38,33,28,24); }
+return CreateSparseArray();
+}"
+NaturalPitch "(openString, finger) {
+distance = finger - openString;
+if (distance = 5) { return openString + 24; }
+if (distance = 7) { return openString + 19; }
+if (distance = 9) { return openString + 28; }
+if (distance = 12) { return openString + 12; }
+return -1;
+}"
+PartialOffset "(partial) {
+if (partial < 1) { return -1; }
+if (partial <= 1) { return 0; }
+if (partial <= 2) { return 12; }
+if (partial <= 3) { return 19; }
+if (partial <= 4) { return 24; }
+if (partial <= 5) { return 28; }
+if (partial <= 6) { return 31; }
+if (partial <= 7) { return 34; }
+if (partial <= 8) { return 36; }
+if (partial <= 9) { return 38; }
+if (partial <= 10) { return 40; }
+if (partial <= 11) { return 42; }
+if (partial <= 12) { return 43; }
+if (partial <= 13) { return 44; }
+if (partial <= 14) { return 46; }
+if (partial <= 15) { return 47; }
+if (partial <= 16) { return 48; }
+if (partial <= 17) { return 49; }
+if (partial <= 18) { return 50; }
+if (partial <= 19) { return 51; }
+if (partial <= 20) { return 52; }
+if (partial <= 21) { return 53; }
+if (partial <= 23) { return 54; }
+if (partial <= 24) { return 55; }
+if (partial <= 26) { return 56; }
+if (partial <= 27) { return 57; }
+if (partial <= 29) { return 58; }
+if (partial <= 31) { return 59; }
+if (partial <= 32) { return 60; }
+if (partial <= 34) { return 61; }
+if (partial <= 36) { return 62; }
+if (partial <= 39) { return 63; }
+if (partial <= 41) { return 64; }
+if (partial <= 43) { return 65; }
+if (partial <= 46) { return 66; }
+if (partial <= 49) { return 67; }
+if (partial <= 52) { return 68; }
+if (partial <= 55) { return 69; }
+if (partial <= 58) { return 70; }
+if (partial <= 62) { return 71; }
+if (partial <= 65) { return 72; }
+if (partial <= 69) { return 73; }
+if (partial <= 73) { return 74; }
+if (partial <= 78) { return 75; }
+if (partial <= 82) { return 76; }
+if (partial <= 87) { return 77; }
+if (partial <= 93) { return 78; }
+if (partial <= 98) { return 79; }
+if (partial <= 104) { return 80; }
+if (partial <= 110) { return 81; }
+if (partial <= 117) { return 82; }
+if (partial <= 124) { return 83; }
+if (partial <= 131) { return 84; }
+if (partial <= 139) { return 85; }
+if (partial <= 147) { return 86; }
+if (partial <= 156) { return 87; }
+if (partial <= 165) { return 88; }
+if (partial <= 175) { return 89; }
+if (partial <= 186) { return 90; }
+if (partial <= 197) { return 91; }
+if (partial <= 209) { return 92; }
+if (partial <= 221) { return 93; }
+if (partial <= 234) { return 94; }
+if (partial <= 248) { return 95; }
+if (partial <= 263) { return 96; }
+if (partial <= 279) { return 97; }
+if (partial <= 295) { return 98; }
+if (partial <= 313) { return 99; }
+if (partial <= 331) { return 100; }
+if (partial <= 351) { return 101; }
+if (partial <= 372) { return 102; }
+if (partial <= 394) { return 103; }
+return -1;
+}"
+BassPitch "(event, root) {
+measure = event.ParentBar;
+specified = 0;
+for each Text entry in measure
+{
+    if ((entry.StyleId = 'text.staff.technique') and (entry.Position = event.Position) and entry.GetIsInVoice(event.VoiceNumber))
+    {
+        if (Substring(entry.Text, 0, 8) = 'partial ')
+        {
+            match = 0;
+            for k = 1 to 395
+            {
+                if (entry.Text = ('partial ' & k)) { match = k; }
+            }
+            if ((match = 0) or ((specified > 0) and (specified != match))) { return -1; }
+            specified = match;
+        }
+    }
+}
+if (specified > 0) { return root + PartialOffset(specified); }
+distance = event.Lowest.Pitch - root;
+if (distance = 0) { return root + 0; }
+if (distance = 1) { return root + 44; }
+if (distance = 2) { return root + 36; }
+if (distance = 3) { return root + 31; }
+if (distance = 4) { return root + 28; }
+if (distance = 5) { return root + 24; }
+if (distance = 6) { return root + 34; }
+if (distance = 7) { return root + 19; }
+if (distance = 8) { return root + 36; }
+if (distance = 9) { return root + 28; }
+if (distance = 10) { return root + 34; }
+if (distance = 11) { return root + 44; }
+if (distance = 12) { return root + 12; }
+if (distance = 13) { return root + 44; }
+if (distance = 14) { return root + 38; }
+if (distance = 15) { return root + 34; }
+if (distance = 16) { return root + 28; }
+if (distance = 17) { return root + 36; }
+if (distance = 18) { return root + 42; }
+if (distance = 19) { return root + 19; }
+if (distance = 20) { return root + 44; }
+if (distance = 21) { return root + 40; }
+if (distance = 22) { return root + 34; }
+if (distance = 23) { return root + 47; }
+if (distance = 24) { return root + 24; }
+if (distance = 25) { return root + 44; }
+if (distance = 26) { return root + 38; }
+if (distance = 27) { return root + 46; }
+if (distance = 28) { return root + 28; }
+if (distance = 29) { return root + 48; }
+if (distance = 30) { return root + 42; }
+if (distance = 31) { return root + 31; }
+if (distance = 32) { return root + 44; }
+if (distance = 33) { return root + 52; }
+if (distance = 34) { return root + 34; }
+if (distance = 35) { return root + 47; }
+if (distance = 36) { return root + 36; }
+if (distance = 37) { return root + 49; }
+if (distance = 38) { return root + 38; }
+if (distance = 39) { return root + 51; }
+if (distance = 40) { return root + 40; }
+if (distance = 41) { return root + 53; }
+if (distance = 42) { return root + 42; }
+if (distance = 43) { return root + 43; }
+if (distance = 44) { return root + 44; }
+if (distance = 45) { return root + 57; }
+if (distance = 46) { return root + 46; }
+if (distance = 47) { return root + 47; }
+if (distance = 48) { return root + 48; }
+if (distance = 49) { return root + 49; }
+if (distance = 50) { return root + 50; }
+if (distance = 51) { return root + 51; }
+if (distance = 52) { return root + 52; }
+if (distance = 53) { return root + 53; }
+if (distance = 54) { return root + 54; }
+if (distance = 55) { return root + 55; }
+if (distance = 56) { return root + 56; }
+if (distance = 57) { return root + 57; }
+if (distance = 58) { return root + 58; }
+if (distance = 59) { return root + 59; }
+if (distance = 60) { return root + 60; }
+if (distance = 61) { return root + 61; }
+if (distance = 62) { return root + 62; }
+if (distance = 63) { return root + 63; }
+if (distance = 64) { return root + 64; }
+if (distance = 65) { return root + 65; }
+if (distance = 66) { return root + 66; }
+if (distance = 67) { return root + 67; }
+if (distance = 68) { return root + 68; }
+if (distance = 69) { return root + 69; }
+if (distance = 70) { return root + 70; }
+if (distance = 71) { return root + 71; }
+if (distance = 72) { return root + 72; }
+if (distance = 73) { return root + 73; }
+if (distance = 74) { return root + 74; }
+if (distance = 75) { return root + 75; }
+if (distance = 76) { return root + 76; }
+if (distance = 77) { return root + 77; }
+if (distance = 78) { return root + 78; }
+if (distance = 79) { return root + 79; }
+if (distance = 80) { return root + 80; }
+if (distance = 81) { return root + 81; }
+if (distance = 82) { return root + 82; }
+if (distance = 83) { return root + 83; }
+if (distance = 84) { return root + 84; }
+if (distance = 85) { return root + 85; }
+if (distance = 86) { return root + 86; }
+if (distance = 87) { return root + 87; }
+if (distance = 88) { return root + 88; }
+if (distance = 89) { return root + 89; }
+if (distance = 90) { return root + 90; }
+if (distance = 91) { return root + 91; }
+if (distance = 92) { return root + 92; }
+if (distance = 93) { return root + 93; }
+if (distance = 94) { return root + 94; }
+if (distance = 95) { return root + 95; }
+if (distance = 96) { return root + 96; }
+if (distance = 97) { return root + 97; }
+if (distance = 98) { return root + 98; }
+if (distance = 99) { return root + 99; }
+if (distance = 100) { return root + 100; }
+if (distance = 101) { return root + 101; }
+if (distance = 102) { return root + 102; }
+if (distance = 103) { return root + 103; }
+return -1;
+}"
+AutoPlayback "(event) {
+if (event.Hidden or (event.NoteCount = 0)) { return -1; }
+if (event.NoteCount = 1) { return ApplyEvent(event, 0, 0); }
+if (event.NoteCount != 2) { return -1; }
+finger = event.Lowest;
+diamond = event.Highest;
+if ((finger.NoteStyle != NormalNoteStyle) or (diamond.NoteStyle != DiamondNoteStyle)) { return -1; }
+if (event.GraceNote or (event.ParentTupletIfAny != null)) { return 4; }
+target = NaturalPitch(finger.Pitch, diamond.Pitch);
+if ((target < 0) or (target > 127)) { return 2; }
+if (RenderPitch(event, finger, target)) { return 0; }
+return 3;
+}"
+ApplyEvent "(event, mode, action) {
+if (event.Hidden or (event.NoteCount = 0)) { return -1; }
+baseNote = event.Lowest;
+if (mode = 0)
+{
+    if ((event.NoteCount != 1) or (baseNote.NoteStyle != DiamondNoteStyle)) { return -1; }
+    if (event.GraceNote or (event.ParentTupletIfAny != null)) { return 4; }
+    measure = event.ParentBar;
+    definition = measure.GetInstrumentTypeAt(event.Position);
+    if (definition = null) { return 2; }
+    pitches = Tuning(definition.StyleId);
+    if (pitches.Length = 0) { return 2; }
+    number = ReadString(event, pitches);
+    if (number < 0) { return 2; }
+    if (number = 0) { return 1; }
+    root = pitches[number - 1];
+    if (pitches.Length = 5) { target = BassPitch(event, root); }
+    else { target = NaturalPitch(root, baseNote.Pitch); }
+    if ((target < 0) or (target > 127)) { return 2; }
+    if (RenderPitch(event, baseNote, target)) { return 0; }
+    return 3;
+}
+touchSteps = CreateSparseArray(5,7,9,12);
+staffSteps = CreateSparseArray(3,4,5,7);
+index = mode - 1;
+written = baseNote.Pitch + touchSteps[index];
+target = NaturalPitch(baseNote.Pitch, written);
+if ((baseNote.NoteStyle != NormalNoteStyle) or (event.NoteCount > 2)) { return -1; }
+if (event.NoteCount = 2)
+{
+    top = event.Highest;
+    if ((top.NoteStyle != DiamondNoteStyle) or (top.Pitch != written)) { return -1; }
+}
+if (event.GraceNote or ((action = 0) and (event.ParentTupletIfAny != null))) { return 4; }
+if ((written > 127) or ((action = 0) and (target > 127))) { return 2; }
+added = null;
+if (event.NoteCount = 1)
+{
+    added = event.AddNote(written, baseNote.Tied, baseNote.DiatonicPitch + staffSteps[index]);
+    if (added = null) { return 3; }
+    added.NoteStyle = DiamondNoteStyle;
+}
+if (action = 0)
+{
+    if (RenderPitch(event, baseNote, target)) { return 0; }
+    if (added != null) { added.Delete(); }
+    return 3;
+}
+// Leave voices produced by a previous playback run under that run's control.
+if (FindTag(event) != null)
+{
+    if (added != null) { added.Delete(); }
+    return 3;
+}
+if (action = 2)
+{
+    for repeatIndex = 1 to 9 { event.SetPlayedOnNthPass(repeatIndex, False); }
+}
+return 0;
+}"
+TagLabel "(event) {
+return 'FlazPlayback v1 ' & event.VoiceNumber & '/' & (5 - event.VoiceNumber);
+}"
+FindTag "(event) {
+bar = event.ParentBar;
+label = TagLabel(event);
+for each Text entry in bar
+{
+    if (entry.Hidden and (entry.Position = event.Position) and (entry.StyleId = 'text.staff.plain') and (entry.Text = label))
+    {
+        return entry;
+    }
+}
+return null;
+}"
+CopyPerformance "(finger, played) {
+played.Tied = finger.Tied;
+played.OriginalVelocity = finger.OriginalVelocity;
+played.UseOriginalVelocityForPlayback = finger.UseOriginalVelocityForPlayback;
+played.OriginalDeltaSr = finger.OriginalDeltaSr;
+played.UseOriginalDeltaSrForPlayback = finger.UseOriginalDeltaSrForPlayback;
+played.OriginalDuration = finger.OriginalDuration;
+played.UseOriginalDurationForPlayback = finger.UseOriginalDurationForPlayback;
+}"
+RenderPitch "(event, finger, target) {
+bar = event.ParentBar;
+voice = 5 - event.VoiceNumber;
+tag = FindTag(event);
+previous = null;
+for each Tuplet subdivision in bar
+{
+    if (subdivision.VoiceNumber = voice) { return False; }
+}
+for each NoteRest other in bar
+{
+    if (other.VoiceNumber = voice)
+    {
+        if (other.Hidden = False) { return False; }
+        overlap = (other.Position < (event.Position + event.Duration)) and (event.Position < (other.Position + other.Duration));
+        if (overlap and (other.NoteCount > 0))
+        {
+            if ((tag = null) or (other.Position != event.Position) or (other.Duration != event.Duration) or (other.NoteCount != 1) or (previous != null)) { return False; }
+            previous = other;
+        }
+    }
+}
+if (tag != null)
+{
+    if (previous = null) { return False; }
+    played = previous.Highest;
+    if (played.Pitch != target)
+    {
+        oldPitch = played;
+        played = previous.AddNote(target, finger.Tied);
+        if (played = null) { return False; }
+        oldPitch.Delete();
+    }
+    CopyPerformance(finger, played);
+    return True;
+}
+enabled = False;
+for n = 1 to 9 { if (event.GetPlayedOnNthPass(n)) { enabled = True; } }
+if (enabled = False) { return False; }
+tag = bar.AddText(event.Position, TagLabel(event), 'text.staff.plain', voice);
+if (tag = null) { return False; }
+tag.Hidden = True;
+played = bar.AddNote(event.Position, target, event.Duration, finger.Tied, voice);
+if (played = null) { tag.Delete(); return False; }
+carrier = played.ParentNoteRest;
+carrier.Hidden = True;
+CopyPerformance(finger, played);
+for n = 1 to 9
+{
+    carrier.SetPlayedOnNthPass(n, event.GetPlayedOnNthPass(n));
+    event.SetPlayedOnNthPass(n, False);
+}
+for each NoteRest gap in bar
+{
+    if ((gap.VoiceNumber = voice) and (gap.NoteCount = 0)) { gap.Hidden = True; }
+}
+return True;
+}"
+}
